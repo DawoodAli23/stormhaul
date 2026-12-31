@@ -1,15 +1,34 @@
-from itertools import combinations
+from itertools import combinations, pairwise
 
 import pytest
 
 from planner.errors import PlannerError, UpstreamError
-from planner.geo import decode_polyline6, distance_miles, simplify
-from planner.routing import MAX_OVERLAP, Route, Stretch, overlap, route_options
+from planner.geo import bearing, decode_polyline6, distance_miles, simplify
+from planner.routing import MAX_OVERLAP, Route, Stretch, _road_name, overlap, route_options
 
 from .fake_services import encode_polyline6
 
 CHICAGO, DENVER = (41.8756, -87.6244), (39.7392, -104.9849)
 NEW_YORK, LOS_ANGELES = (40.7128, -74.006), (34.0522, -118.2437)
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["I 80 West"], "I 80"),
+        (["South Interstate 45"], "I 45"),
+        (["Stemmons Freeway", "I 35E North"], "I 35E"),
+        (["Lake Shore Drive"], "Lake Shore Drive"),
+        ([], ""),
+    ],
+)
+def test_road_names_are_short(names, expected):
+    assert _road_name(names) == expected
+
+
+def test_bearing():
+    assert bearing((40, -90), (41, -90)) == 0
+    assert bearing((40, -90), (40, -91)) == pytest.approx(270)
 
 
 def test_polyline_round_trip():
@@ -43,6 +62,16 @@ def test_three_distinct_truck_routes_quickest_first(services):
     for a, b in combinations(routes, 2):
         assert overlap(a, b) <= MAX_OVERLAP
     assert routes[0].main_roads == ["I 80", "I 76"]
+
+
+def test_detours_over_the_server_limit_are_joined_from_two_halves(services):
+    """The direct trip fits in one request, but the way through a side point does not."""
+    near_limit = (39.7392, -105.1)
+    routes = route_options(CHICAGO, near_limit, load_lb=40_000)
+    assert [route.profile for route in routes] == ["truck"] * 3
+    for route in routes:
+        gaps = [distance_miles(a, b) for a, b in pairwise(route.points)]
+        assert max(gaps) < 15  # no jump where the halves meet
 
 
 def test_long_trips_use_osrm_at_truck_speed(services):

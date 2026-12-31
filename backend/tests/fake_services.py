@@ -9,6 +9,7 @@ import math
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 
+from planner.errors import UpstreamError
 from planner.geo import Point, distance_miles
 
 HOUR = 3600
@@ -70,6 +71,8 @@ class FakeServices:
 
     def _valhalla(self, body: dict) -> dict:
         stops = [(stop["lat"], stop["lon"]) for stop in body["locations"]]
+        if _length(stops) * 1.609344 > 1500:
+            raise UpstreamError("Path distance exceeds the max distance limit")
         via = stops[1] if len(stops) == 3 else None
         points = curve_through(stops[0], stops[-1], via)
         half = len(points) // 2

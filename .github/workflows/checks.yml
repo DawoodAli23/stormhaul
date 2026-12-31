@@ -1,0 +1,71 @@
+name: Checks
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r backend/requirements-dev.txt
+      - run: ruff check . && pytest -q
+        working-directory: backend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci && npm test && npm run build
+        working-directory: frontend
+
+  live-services:
+    # Plans real trips in the production container, so a change in a free service shows up here.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t stormhaul .
+      - run: docker run -d -p 8000:8000 -e DJANGO_SECRET_KEY=ci -e DJANGO_ALLOWED_HOSTS=localhost stormhaul
+      - name: Plan three real trips
+        shell: python
+        run: |
+          import json, time, urllib.request
+          from datetime import datetime, timedelta
+
+          def call(path, body=None):
+              data = json.dumps(body).encode() if body else None
+              request = urllib.request.Request(
+                  "http://localhost:8000" + path, data, {"Content-Type": "application/json"})
+              started = time.time()
+              try:
+                  reply = json.load(urllib.request.urlopen(request, timeout=90))
+              except urllib.error.HTTPError as error:
+                  raise SystemExit(f"{path}: {error.code} {error.read().decode()}")
+              return reply, time.time() - started
+
+          time.sleep(5)
+          departure = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT06:00")
+          for start, end, interval in [
+              ("Chicago, Illinois", "Denver, Colorado", 25),
+              ("Dallas, Texas", "Houston, Texas", 10),
+              ("New York, New York", "Los Angeles, California", 50),
+          ]:
+              origin, destination = (call("/api/places?q=" + name.replace(" ", "%20"))[0][0]
+                                     for name in (start, end))
+              plan, seconds = call("/api/plans", {
+                  "origin": origin, "destination": destination, "departure": departure,
+                  "load_lb": 42000, "interval_miles": interval})
+              print(f"\n{origin['label']} to {destination['label']}: {seconds:.1f} s")
+              for route in sorted(plan["routes"], key=lambda r: r["rank"]):
+                  print(f"  {route['rank']}. {route['name']}: {route['miles']} mi, "
+                        f"{route['seconds'] / 3600:.1f} h, {len(route['checkpoints'])} checkpoints, "
+                        f"miles by level {route['miles_by_level']}, average {route['average_risk']}")
+              print("  " + plan["recommendation"]["reason"], *plan["notices"])
+              heat, seconds = call("/api/corridor", {
+                  "points": plan["corridor"]["points"], "departure": plan["trip"]["departure"],
+                  "load_lb": 42000})
+              print(f"  Heatmap: {len(heat['series'])} points in {seconds:.1f} s")
+              assert len(plan["routes"]) == 3
+              time.sleep(61)  # stay inside the free per-minute weather limit

@@ -24,7 +24,7 @@ Set `DJANGO_DEBUG=1` first (`export DJANGO_DEBUG=1`, or `$env:DJANGO_DEBUG=1` in
 
 To work on the frontend with live reload, keep Django running and use `npm run dev` in `frontend`.
 
-**Tests:** `pytest` in `backend`, `npm test` in `frontend`. They need no network.
+**Tests:** `pytest` in `backend`, `npm test` in `frontend`. They need no network. On every push, GitHub runs both and then plans three real trips in the production container.
 
 **Deploy:** push to GitHub, then in Render choose New, Blueprint, and pick the repository. `render.yaml` and the `Dockerfile` do the rest. Any host that runs a container works if you set `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS`.
 

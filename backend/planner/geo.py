@@ -21,6 +21,12 @@ def distance_miles(a: Point, b: Point) -> float:
     return 2 * EARTH_RADIUS_MILES * math.asin(math.sqrt(min(1.0, h)))
 
 
+def bearing(a: Point, b: Point) -> float:
+    """Direction of travel from ``a`` to ``b``: 0 is north, 90 is east."""
+    east = (b[1] - a[1]) * math.cos(math.radians((a[0] + b[0]) / 2))
+    return math.degrees(math.atan2(east, b[0] - a[0])) % 360
+
+
 def miles_per_degree_lon(lat: float) -> float:
     return MILES_PER_DEGREE_LAT * max(0.05, math.cos(math.radians(lat)))
 

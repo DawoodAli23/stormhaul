@@ -7,6 +7,7 @@ at a truck's pace.
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_right
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,7 @@ from .errors import PlannerError, UpstreamError
 from .geo import (
     MILES_PER_DEGREE_LAT,
     Point,
+    bearing,
     decode_polyline6,
     distance_miles,
     miles_per_degree_lon,
@@ -32,6 +34,9 @@ VALHALLA_MAX_MILES = 930  # the public server refuses more than 1,500 km
 EMPTY_TRUCK_LB = 35_000  # typical tractor and trailer
 LB_PER_METRIC_TON = 2204.62
 TRUCK_MAX_MPH = 65.0
+
+INTERSTATE = re.compile(r"^(?:(?:North|South|East|West) )?Interstate (\d+)")
+HIGHWAY_NUMBER = re.compile(r"^[A-Z]{1,4} \d")
 
 # (share of the way along, sideways share of trip length) for extra via points.
 # Each pair is requested together: one to the left of the trip, one to the right.
@@ -114,33 +119,49 @@ class Route:
 
 
 def _road_name(names: Iterable[str]) -> str:
-    """Prefer a highway number such as I 80 over a local name."""
-    names = [name.strip() for name in names if name and name.strip()]
-    numbered = [name for name in names if any(ch.isdigit() for ch in name)]
-    name = (numbered or names or [""])[0]
-    for direction in (" Expr", " North", " South", " East", " West"):
-        name = name.removesuffix(direction)
-    return name
+    """One short name for a road, preferring a highway number such as I 80."""
+    cleaned = []
+    for name in names:
+        name = INTERSTATE.sub(r"I \1", (name or "").strip())
+        for ending in (" Expr", " North", " South", " East", " West"):
+            name = name.removesuffix(ending)
+        cleaned.append(name)
+    numbered = [name for name in cleaned if HIGHWAY_NUMBER.match(name)]
+    return (numbered or [name for name in cleaned if name] or [""])[0]
 
 
 def valhalla_routes(
     start: Point, end: Point, load_lb: float, via: Point | None = None
 ) -> list[Route]:
-    locations: list[dict] = [{"lat": start[0], "lon": start[1]}]
-    if via:
-        # Snapping to a primary road or better avoids a pointless detour down a side street.
-        locations.append(
-            {
-                "lat": via[0],
-                "lon": via[1],
-                "type": "through",
-                "search_filter": {"min_road_class": "primary"},
-                "search_cutoff": 60_000,
-            }
-        )
-    locations.append({"lat": end[0], "lon": end[1]})
+    if via is None:
+        data = _ask_valhalla([_stop(start), _stop(end)], load_lb, alternates=ROUTE_COUNT - 1)
+        trips = [data["trip"], *(option["trip"] for option in data.get("alternates", []))]
+        return [Route(_valhalla_stretches(trip), profile="truck") for trip in trips]
+
+    # Snapping to a primary road or better avoids a pointless detour down a side street.
+    main_road = {"search_filter": {"min_road_class": "primary"}, "search_cutoff": 60_000}
+    if distance_miles(start, via) + distance_miles(via, end) <= VALHALLA_MAX_MILES:
+        stops = [_stop(start), _stop(via, type="through", **main_road), _stop(end)]
+        stretches = list(_valhalla_stretches(_ask_valhalla(stops, load_lb)["trip"]))
+    else:
+        # Too long for one request, so ask for each half and keep driving the same way.
+        first = _ask_valhalla([_stop(start), _stop(via, **main_road)], load_lb)
+        stretches = [s for s in _valhalla_stretches(first["trip"]) if len(s.points) > 1]
+        *_, before, joint = stretches[-1].points
+        onward = _stop(joint, heading=round(bearing(before, joint)), heading_tolerance=60)
+        second = _ask_valhalla([onward, _stop(end)], load_lb)
+        stretches += _valhalla_stretches(second["trip"])
+    return [Route(stretches, profile="truck")]
+
+
+def _stop(point: Point, **options: object) -> dict:
+    return {"lat": point[0], "lon": point[1], **options}
+
+
+def _ask_valhalla(stops: list[dict], load_lb: float, alternates: int = 0) -> dict:
     body = {
-        "locations": locations,
+        "locations": stops,
+        "alternates": alternates,
         "costing": "truck",
         "costing_options": {
             "truck": {"weight": round((load_lb + EMPTY_TRUCK_LB) / LB_PER_METRIC_TON, 1)}
@@ -148,11 +169,7 @@ def valhalla_routes(
         "units": "miles",
         "directions_type": "maneuvers",
     }
-    if not via:
-        body["alternates"] = ROUTE_COUNT - 1
-    data = fetch_json("POST", f"{settings.VALHALLA_URL}/route", json=body, service="truck router")
-    trips = [data["trip"], *(option["trip"] for option in data.get("alternates", []))]
-    return [Route(_valhalla_stretches(trip), profile="truck") for trip in trips]
+    return fetch_json("POST", f"{settings.VALHALLA_URL}/route", json=body, service="truck router")
 
 
 def _valhalla_stretches(trip: dict) -> Iterable[Stretch]:
